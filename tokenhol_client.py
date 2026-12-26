@@ -149,12 +149,15 @@ def pair_device(config: Path, server: str, code: str, label: str, local_http: bo
     })
 
 
-def send_notification(config: Path, event: str) -> None:
-    credentials = read_credentials(config)
-    # Hook stdin can contain prompts, project paths, and tool arguments. Never read or send it.
+def post_event(credentials: dict, event_type: str) -> None:
     post_json(credentials["server"], "/v2/events", {
-        "event": EVENTS[event], "event_id": str(uuid4()),
+        "event": event_type, "event_id": str(uuid4()),
     }, credentials["token"])
+
+
+def send_notification(config: Path, event: str) -> None:
+    # Hook stdin can contain prompts, project paths, and tool arguments. Never read or send it.
+    post_event(read_credentials(config), EVENTS[event])
 
 
 def windows_command(arguments: list[str]) -> str:

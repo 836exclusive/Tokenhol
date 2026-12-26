@@ -20,9 +20,11 @@ usage limit resets.
 The reset monitor stores state in JSON; notification receivers use SQLite.
 No Telegram bot framework. No separate OpenAI API key.
 
-For multiple users, see [Shared hook notifications](docs/multiuser.md).
-That optional service needs no OpenAI credentials on the server and does not
-require the limit monitor or the single-user receiver.
+For multiple users, see [Shared notifications](docs/multiuser.md).
+One Telegram bot and one relay container can handle hooks and
+[personal limit alerts](docs/multiuser.md#personal-limit-alerts).
+Each user can run `tokenhol-limits` on a paired computer. The relay needs
+no OpenAI credentials, single-user monitor, or separate receiver.
 
 ## Requirements
 

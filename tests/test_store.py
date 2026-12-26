@@ -99,7 +99,7 @@ def test_migration_preserves_legacy_events_and_rejects_future_schema(tmp_path):
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT * FROM events").fetchall() == [("legacy", 1000)]
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
         db.execute("PRAGMA user_version = 99")
     with pytest.raises(sqlite3.DatabaseError):
         Store(path)

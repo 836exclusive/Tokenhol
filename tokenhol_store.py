@@ -10,7 +10,7 @@ from uuid import uuid4
 PAIRING_TTL = 600
 REPLAY_TTL = 900
 RATE_LIMIT = 10
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _digest(value: str) -> str:
@@ -30,7 +30,16 @@ class Store:
                 raise sqlite3.DatabaseError("Unsupported notification schema version")
             if version == 0:
                 self._migrate_v1(db)
-                db.execute("PRAGMA user_version = 1")
+            if version < 2:
+                db.execute(
+                    "ALTER TABLE devices ADD COLUMN limits_enabled INTEGER NOT NULL DEFAULT 0 "
+                    "CHECK(limits_enabled IN (0, 1))"
+                )
+                db.execute(
+                    "CREATE UNIQUE INDEX one_limit_source ON devices(user_id) "
+                    "WHERE limits_enabled = 1"
+                )
+                db.execute("PRAGMA user_version = 2")
 
     @contextmanager
     def _connect(self):
@@ -135,7 +144,8 @@ class Store:
     def revoke_device(self, user_id: int, device_id: str) -> bool:
         with self._connect() as db:
             return bool(db.execute(
-                "UPDATE devices SET revoked = 1 WHERE id = ? AND user_id = ? AND revoked = 0",
+                "UPDATE devices SET revoked = 1, limits_enabled = 0 "
+                "WHERE id = ? AND user_id = ? AND revoked = 0",
                 (device_id, user_id),
             ).rowcount)
 
@@ -145,15 +155,44 @@ class Store:
             if not enabled:
                 db.execute("DELETE FROM pairing_codes WHERE user_id = ?", (user_id,))
 
-    def claim_event(self, device_id: str, event_id: str, now: int) -> str:
+    def limit_source(self, user_id: int) -> dict | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT id, label FROM devices "
+                "WHERE user_id = ? AND limits_enabled AND NOT revoked",
+                (user_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def select_limit_source(self, user_id: int, device_id: str | None) -> bool:
+        """Only the owner can select a paired device. None disables just reset notices."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if device_id is not None and not db.execute(
+                "SELECT 1 FROM devices WHERE user_id = ? AND id = ? AND NOT revoked",
+                (user_id, device_id),
+            ).fetchone():
+                return False
+            db.execute("UPDATE devices SET limits_enabled = 0 WHERE user_id = ?", (user_id,))
+            if device_id is not None:
+                db.execute(
+                    "UPDATE devices SET limits_enabled = 1 WHERE user_id = ? AND id = ?",
+                    (user_id, device_id),
+                )
+            return True
+
+    def claim_event(
+        self, device_id: str, event_id: str, now: int, *, require_limits: bool = False,
+    ) -> str:
         """Reserve one attempt, with a shared per-user rate limit across devices."""
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute(
-                "SELECT d.user_id FROM devices d JOIN users u ON u.id = d.user_id "
+                "SELECT d.user_id, d.limits_enabled FROM devices d "
+                "JOIN users u ON u.id = d.user_id "
                 "WHERE d.id = ? AND d.revoked = 0 AND u.enabled = 1", (device_id,),
             ).fetchone()
-            if owner is None:
+            if owner is None or (require_limits and not owner["limits_enabled"]):
                 return "unauthorized"
             db.execute("DELETE FROM multi_events WHERE received < ?", (now - REPLAY_TTL,))
             if db.execute(

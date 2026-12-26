@@ -16,7 +16,22 @@ from aiohttp import web
 from tokenhol import send_animation, send_telegram
 from tokenhol_store import Store
 
+LIMIT_MESSAGES = {
+    "codex.limits.login_started": (
+        "Вход в ChatGPT для проверки лимитов Codex. Если вы сами запустили вход, "
+        "откройте https://auth.openai.com/codex/device и введите код из своего терминала. "
+        "Не отправляйте код в чат. Если вы не запускали вход, ничего не подтверждайте."
+    ),
+    "codex.limits.login_failed": "Вход в Codex не завершён. Проверьте локальный терминал.",
+    "codex.limits.ready": "Лимиты Codex прочитаны. Локальный монитор следит за сбросами.",
+    "codex.limits.unavailable": (
+        "Не удалось прочитать лимиты Codex. Проверьте подключение и вход на своём устройстве."
+    ),
+    "codex.limits.reset_5h": "5-часовой лимит Codex сброшен!",
+    "codex.limits.reset_weekly": "Недельный лимит Codex сброшен!",
+}
 EVENT_MESSAGES = {
+    **LIMIT_MESSAGES,
     "codex.turn.completed": "Codex закончил ответ!",
     "codex.permission.requested": "Codex запрашивает разрешение!",
 }
@@ -26,6 +41,7 @@ HELP = (
     "Tokenhol: уведомления Codex без передачи авторизации OpenAI.\n"
     "/pair — подключить компьютер (одноразовый код на 10 минут)\n"
     "/devices — список устройств\n/revoke ID — отозвать устройство\n"
+    "/limits — подключить уведомления о сбросах лимитов Codex\n"
     "/off — выключить уведомления\n/on — включить уведомления\n"
     "Код подключения вводите только в локальный клиент Tokenhol."
 )
@@ -51,6 +67,8 @@ class Service:
 
     async def deliver(self, chat_id, event_type):
         await send_telegram(self.client, self.token, chat_id, EVENT_MESSAGES[event_type])
+        if event_type in LIMIT_MESSAGES:
+            return
         env_name = {
             "codex.turn.completed": "TELEGRAM_TASK_ANIMATION_FILE_ID",
             "codex.permission.requested": "TELEGRAM_PERMISSION_ANIMATION_FILE_ID",
@@ -60,6 +78,31 @@ class Service:
         except (RuntimeError, httpx.HTTPError, TimeoutError):
             # The text was delivered: an optional animation never fails the event.
             print("[WARN] Optional animation delivery failed", flush=True)
+
+    async def limits_command(self, user_id, parts):
+        if len(parts) == 1:
+            source = await asyncio.to_thread(self.store.limit_source, user_id)
+            current = (
+                f"Выбрано устройство {source['label']} ({source['id']})."
+                if source else "Уведомления о лимитах выключены."
+            )
+            return (
+                f"{current}\nВыберите компьютер в /devices и отправьте /limits ID. "
+                "Если компьютер ещё не подключён, начните с /pair.\n"
+                "Для отключения отправьте /limits off."
+            )
+        if len(parts) != 2:
+            return "Используйте /limits ID или /limits off."
+        device_id = None if parts[1] == "off" else parts[1]
+        if not await asyncio.to_thread(self.store.select_limit_source, user_id, device_id):
+            return "Устройство не найдено. Проверьте ID в /devices."
+        if device_id is None:
+            return "Уведомления о лимитах выключены. Монитор можно остановить на компьютере."
+        return (
+            "Устройство выбрано. Запустите tokenhol-limits на нём. "
+            "Если нужен вход в ChatGPT, запустите tokenhol-limits --login.\n"
+            "Для уведомлений оставьте монитор запущенным. Вход остаётся на вашем компьютере."
+        )
 
     async def command(self, update):
         """Accept identity and destination exclusively from a private Telegram update."""
@@ -84,6 +127,8 @@ class Service:
         await asyncio.to_thread(self.store.ensure_user, user_id, chat_id)
         if command in {"/start", "/help"}:
             reply = HELP
+        elif command == "/limits":
+            reply = await self.limits_command(user_id, parts)
         elif command == "/pair" and len(parts) == 1:
             code = await asyncio.to_thread(self.store.create_pairing, user_id, int(time.time()))
             reply = f"Код подключения (10 минут, одноразовый):\n{code}"
@@ -207,8 +252,10 @@ async def receive_event(request):
         return web.json_response({"error": "invalid event"}, status=400)
     device_id = device["device_id"]
     try:
-        result = await asyncio.to_thread(service.store.claim_event, device_id, event_id,
-                                         int(time.time()))
+        result = await asyncio.to_thread(
+            service.store.claim_event, device_id, event_id, int(time.time()),
+            require_limits=body["event"] in LIMIT_MESSAGES,
+        )
     except sqlite3.Error:
         return web.json_response({"error": "state unavailable"}, status=503)
     failures = {

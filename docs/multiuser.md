@@ -1,8 +1,9 @@
-# Shared hook notifications
+# Shared notifications
 
 The optional shared service sends Codex turn-end and approval-request notices
-to each user's private Telegram chat. It does not read usage limits, run Codex,
-or store OpenAI credentials. The existing limit monitor and signed single-user
+to each user's private Telegram chat. The same bot can also relay personal
+limit reset alerts from a local monitor. The server does not read usage
+limits, run Codex, or store OpenAI credentials. The existing limit monitor and signed single-user
 `/v1/events` receiver remain separate and unchanged.
 
 ```text
@@ -17,7 +18,8 @@ An approval notice cannot be used to approve or execute a command in Telegram.
 
 ## Deploy the relay
 
-Use Docker Compose v2 and a **dedicated Telegram bot** created with BotFather.
+Use Docker Compose v2 and one Telegram bot for all users. You can use your
+existing Tokenhol bot if it has no other consumer of incoming messages.
 Run only one service instance for that bot and database. Do not share the bot
 with another `getUpdates` process or a Telegram webhook consumer. If reusing
 a bot that has a webhook, remove its webhook before starting this service.
@@ -124,6 +126,52 @@ For loopback development only, `pair --allow-local-http --server
 http://127.0.0.1:18766 ...` permits HTTP and saves that exception in the config.
 Remote HTTP, URL credentials, and redirects are rejected.
 
+## Personal limit alerts
+
+The shared container handles both hooks and limit notices. Each person
+chooses **one paired device** to check their five-hour and weekly resets.
+Use a machine you control that stays online. Monitoring only runs while
+the local process is running. It works independently of the hooks.
+
+1. Pair the device with the bot using the steps above. You can skip
+   `install-hooks` if you only want limit alerts.
+2. In your private bot chat, use `/devices` and send `/limits ID` with that
+   device's UUID. Use `/on` if you previously muted the bot.
+3. On that computer, install Codex CLI and install Tokenhol from this
+   checkout with `python -m pip install .` in a Python 3.12+ environment.
+   The standalone hook script alone does not include the limit monitor.
+4. If you already use Codex with ChatGPT, run `tokenhol-limits`. For a new
+   login, enable device code authentication in ChatGPT security settings
+   and run `tokenhol-limits --login`. Add `--config /private/path/client.json`
+   to use the same custom config you paired with.
+
+With `--login`, an existing Codex login is reused. If signed out, the client
+first sends a fixed sign-in notice to your selected chat and then starts
+`codex login --device-auth` locally. Complete sign-in on the official
+OpenAI page using the code shown **in your own terminal**. Only proceed
+if you initiated the login. Never send that code to the bot. The Telegram
+message contains a fixed link for the standard OpenAI issuer. Follow your
+local CLI's instructions if your organization uses a different issuer.
+Telegram commands cannot launch a login or run commands on the computer.
+
+The bot confirms monitoring after the first successful limit read. It
+reports failed login, failed initial reads, or a sustained read outage.
+It sends fixed reset notices using the same adaptive polling and reset
+detection as the standalone monitor. The first observation establishes a
+baseline. A notice may be delayed or missed while offline. No percentages,
+reset deadlines, account details, terminal output, or login codes are sent
+to the relay. The monitor stores its observations in a private
+`limits-DEVICE_UUID.json` beside the local client config. Use a separate
+pairing and config for a different Codex account to avoid mixing histories.
+
+Keep one monitor running on the selected computer. Press Ctrl+C to stop it.
+`/limits off` stops delivery at the relay. Selecting another device or
+revoking the current one also stops future notices from that source.
+These commands cannot stop the local process or sign you out of Codex.
+The bot shows the selected source, not a live connectivity check.
+Existing installations upgrade SQLite automatically with limit delivery
+disabled until a user selects a device.
+
 ## Manage access in Telegram
 
 Only private chat commands from the Telegram user's own account are accepted.
@@ -134,6 +182,9 @@ Group chats and bot senders cannot register recipients.
 | `/start`, `/help` | Show available commands. |
 | `/pair` | Create a ten-minute, single-use device connection code. |
 | `/devices` | List this user's active device IDs and labels. |
+| `/limits` | Show the selected device and setup instructions. |
+| `/limits ID` | Select one of your paired devices for limit alerts. |
+| `/limits off` | Disable limit notices while keeping hook notifications active. |
 | `/revoke ID` | Revoke one of this user's devices. Reconnect with a new code if needed. |
 | `/off` | Disable event admission and invalidate pending pairing codes. |
 | `/on` | Re-enable existing, unrevoked devices. |
@@ -158,7 +209,11 @@ be printable, nonblank text of at most 80 characters. Pairing responses carry
 {"event":"codex.turn.completed","event_id":"29f19564-9560-4bdb-9155-77d006f4aaad"}
 ```
 
-The other supported event is `codex.permission.requested`. Generate a fresh,
+Hooks also support `codex.permission.requested`. Only the selected limit
+source can submit `codex.limits.login_started`, `codex.limits.login_failed`,
+`codex.limits.ready`, `codex.limits.unavailable`, `codex.limits.reset_5h`,
+and `codex.limits.reset_weekly`. These events use the same two fields.
+Generate a fresh,
 canonical random UUID v4 for each actual event; the UUID above is only an
 example. Recipient identity comes exclusively from the device token.
 `chat_id`, message text, and other extra fields are rejected. Success returns
@@ -169,7 +224,7 @@ error does not make blind retries safe; see delivery semantics below.
 
 ## Storage, delivery, and backups
 
-SQLite stores Telegram user/chat IDs, enabled status, device IDs and labels,
+SQLite stores Telegram user/chat IDs, enabled status, device IDs and labels, limit source selection,
 hashes of random device tokens and pairing codes, delivery reservations, and
 the Telegram polling offset. It does not store raw device tokens or raw
 pairing codes. This still contains personal information and must be protected
