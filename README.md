@@ -15,8 +15,14 @@ usage limit resets.
 - Telegram Bot API integration.
 - Optional GIF animation after each reset notification.
 - Docker Compose deployment.
+- Optional shared notification service with Telegram user/device pairing.
 
-No database. No Telegram bot framework. No separate OpenAI API key.
+The reset monitor stores state in JSON; notification receivers use SQLite.
+No Telegram bot framework. No separate OpenAI API key.
+
+For multiple users, see [Shared hook notifications](docs/multiuser.md).
+That optional service needs no OpenAI credentials on the server and does not
+require the limit monitor or the single-user receiver.
 
 ## Requirements
 
@@ -129,7 +135,9 @@ docker compose up -d --build
 
 ## Security
 
-Tokenhol runs as a non-root user and exposes no incoming ports.
+The reset monitor runs as a non-root user and exposes no incoming ports.
+Optional notification receivers bind their HTTP ports to host loopback;
+external access requires an HTTPS reverse proxy.
 
 Codex credentials and notification state are stored in separate
 persistent Docker volumes.
