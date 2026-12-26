@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import getpass
 import ipaddress
 import json
 import os
@@ -94,20 +95,23 @@ def post_json(server: str, endpoint: str, payload: dict, token: str | None = Non
         raise ClientError("Could not contact notification server") from None
 
 
-def write_private_json(path: Path, value: dict) -> None:
+def write_private(path: Path, data: bytes) -> None:
     path = path.expanduser().absolute()
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".tokenhol-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            json.dump(value, output, indent=2)
-            output.write("\n")
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def write_private_json(path: Path, value: dict) -> None:
+    write_private(path, (json.dumps(value, indent=2) + "\n").encode())
 
 
 def read_credentials(path: Path) -> dict:
@@ -177,12 +181,13 @@ def notification_handler(handler: object, event: str) -> bool:
         arguments = shlex.split(handler["command"])
     except ValueError:
         return False
+    if arguments[1:2] == ["-I"]:
+        del arguments[1]
     return (len(arguments) == 7 and arguments[2:6] == ["notify", "--event", event, "--config"])
 
 
-def install_hooks(config: Path, hooks_path: Path) -> None:
-    read_credentials(config)
-    hooks_path = hooks_path.expanduser().absolute()
+def prepare_hooks(config: Path, hooks_path: Path, *, linux_script: Path | None = None) -> dict:
+    """Validate and merge in memory before consuming a pairing code or updating files."""
     try:
         if hooks_path.is_symlink():
             raise ClientError("Hooks file must not be a symbolic link; no changes made")
@@ -197,7 +202,10 @@ def install_hooks(config: Path, hooks_path: Path) -> None:
     if not isinstance(document, dict) or not isinstance(document.get("hooks", {}), dict):
         raise ClientError("Invalid existing hooks configuration; no changes made")
     hooks = document.setdefault("hooks", {})
-    script = str(Path(__file__).resolve())
+    launcher = [sys.executable, str(Path(__file__).resolve())]
+    if linux_script is not None:
+        # Use the underlying Python even if setup ran inside a disposable venv.
+        launcher = [str(Path(sys.executable).resolve()), "-I", str(linux_script)]
     config = config.expanduser().absolute()
     for event_name, event in (("Stop", "completed"), ("PermissionRequest", "permission")):
         groups = hooks.setdefault(event_name, [])
@@ -206,12 +214,15 @@ def install_hooks(config: Path, hooks_path: Path) -> None:
             for group in groups
         ):
             raise ClientError("Invalid existing hook handlers; no changes made")
-        command = [sys.executable, script, "notify", "--event", event, "--config", str(config)]
+        command = [*launcher, "notify", "--event", event, "--config", str(config)]
         handler = {
             "type": "command", "command": shlex.join(command),
-            "commandWindows": windows_command(command),
-            "async": True, "timeout": 8, "statusMessage": "Tokenhol notification",
+            # codex exec can exit before a background Stop handler finishes.
+            "async": linux_script is None or event != "completed",
+            "timeout": 8, "statusMessage": "Tokenhol notification",
         }
+        if linux_script is None:
+            handler["commandWindows"] = windows_command(command)
         found = False
         for group in groups:
             for index, old in enumerate(group.get("hooks", [])):
@@ -220,7 +231,47 @@ def install_hooks(config: Path, hooks_path: Path) -> None:
                     found = True
         if not found:
             groups.append({"hooks": [handler]})
-    write_private_json(hooks_path, document)
+    return document
+
+
+def install_hooks(config: Path, hooks_path: Path) -> None:
+    read_credentials(config)
+    hooks_path = hooks_path.expanduser().absolute()
+    write_private_json(hooks_path, prepare_hooks(config, hooks_path))
+
+
+def setup_linux(
+    config: Path, hooks: Path, server: str | None, label: str, local_http: bool,
+) -> None:
+    if not sys.platform.startswith("linux"):
+        raise ClientError("Use setup-linux on Linux or install-hooks on other platforms")
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not data.is_absolute():
+        data = Path.home() / ".local" / "share"
+    script = data / "tokenhol" / "tokenhol_client.py"
+    config = config.expanduser().absolute()
+    hooks = hooks.expanduser().absolute()
+    if len({path.resolve() for path in (script, config, hooks)}) != 3:
+        raise ClientError("The installed script, credentials and hooks need separate paths")
+    if script.is_symlink() or config.is_symlink():
+        raise ClientError("Cannot install over a symbolic link")
+    document = prepare_hooks(config, hooks, linux_script=script)
+    if server is not None:
+        server = validate_server(server, local_http)
+    if config.exists():
+        current = read_credentials(config)
+        if server is not None and server != current["server"]:
+            raise ClientError("Already paired with another server. Use a separate --config file")
+    else:
+        if not server:
+            raise ClientError("First setup requires --server and a code from /pair")
+        if sys.stdin.isatty():
+            code = getpass.getpass("Telegram /pair code: ")
+        else:
+            code = sys.stdin.readline(257)
+        pair_device(config, server, code.strip(), label, local_http)
+    write_private(script, Path(__file__).read_bytes())
+    write_private_json(hooks, document)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -234,20 +285,31 @@ def main(argv: list[str] | None = None) -> int:
     notify = commands.add_parser("notify", help="Send a notification; hook failures fail open")
     notify.add_argument("--event", choices=EVENTS, required=True)
     install = commands.add_parser("install-hooks", help="Merge notification hooks into Codex hooks")
-    install.add_argument("--hooks", type=Path, default=default_hooks())
-    for command in (pair, notify, install):
+    linux = commands.add_parser("setup-linux", help="Pair and install per-user hooks on Linux")
+    linux.add_argument("--server", help="HTTPS relay URL (required for first setup)")
+    linux.add_argument("--label", default="Linux", help="Device label for first pairing")
+    linux.add_argument("--allow-local-http", action="store_true", help="Loopback development only")
+    for command in (install, linux):
+        command.add_argument("--hooks", type=Path, default=default_hooks())
+    for command in (pair, notify, install, linux):
         command.add_argument("--config", type=Path, default=default_config())
     args = parser.parse_args(argv)
     try:
         if args.command == "pair":
             pair_device(args.config, args.server, args.code, args.label, args.allow_local_http)
             print("Device paired. Run install-hooks to enable Codex notifications.")
-        elif args.command == "install-hooks":
-            install_hooks(args.config, args.hooks)
-            print("Notification hooks installed. Review and trust them in Codex.")
+        elif args.command in ("install-hooks", "setup-linux"):
+            if args.command == "setup-linux":
+                setup_linux(args.config, args.hooks, args.server, args.label, args.allow_local_http)
+            else:
+                install_hooks(args.config, args.hooks)
+            print("Notification hooks installed. Restart Codex and review them in /hooks.")
         else:
             send_notification(args.config, args.event)
-    except (ClientError, OSError):
+    except (ClientError, OSError, EOFError) as exc:
+        if args.command == "setup-linux" and isinstance(exc, ClientError):
+            print(f"Tokenhol: {exc}", file=sys.stderr)
+            return 1
         # A local permission or transport error must not echo input or change Codex decisions.
         print("Tokenhol: operation failed; check configuration and server availability.",
               file=sys.stderr)

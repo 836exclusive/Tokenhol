@@ -82,6 +82,45 @@ that supports command hooks for `Stop` and `PermissionRequest`. See the
 Support and managed policy vary by installation; hook installation alone
 does not enable these events in an unsupported or policy-restricted client.
 
+### Linux quick start
+
+On the machine running Codex, download [tokenhol_client.py](../tokenhol_client.py)
+or use the file in this checkout. Run it as your usual Codex user. No root
+access, pip packages, local Docker container or background service is needed.
+
+1. Send `/start` and then `/pair` in your private chat with the bot.
+2. Replace the example URL with your trusted relay's HTTPS URL and run:
+
+   ```bash
+   python3 -I tokenhol_client.py setup-linux --server https://notify.example.com --label "Linux laptop"
+   ```
+
+   Paste the single-use code at the hidden prompt within ten minutes.
+   For unattended setup the installer can also read one line from standard
+   input. Keep the code out of command arguments and shell history.
+3. Restart Codex, open `/hooks`, and review and trust both Tokenhol commands.
+   A new hook may be disabled until you trust it. Check Telegram after a
+   response and when Codex next asks for approval.
+
+The installer copies the client to `~/.local/share/tokenhol/tokenhol_client.py`
+(under `$XDG_DATA_HOME` if absolute) and keeps credentials in
+`~/.config/tokenhol/client.json`. It merges handlers into
+`$CODEX_HOME/hooks.json` or `~/.codex/hooks.json`. Use `--config` and `--hooks`
+for custom paths. You can remove the downloaded file. The installed commands
+use absolute paths and isolated Python mode so they work from other projects.
+Keep that Python interpreter installed.
+
+`Stop` runs in the foreground so short-lived `codex exec` sessions wait for
+the send attempt (eight-second hook timeout). `PermissionRequest` runs in the
+background and leaves approval to Codex. The hooks ignore standard input.
+
+To upgrade an already paired machine, run `python3 -I tokenhol_client.py setup-linux`
+from the new checkout or download, with the same custom paths if applicable.
+It reuses the device, updates existing Tokenhol handlers and preserves other
+hooks. Review any changed commands in `/hooks`.
+
+### Manual setup on any platform
+
 1. Open a private chat with the dedicated Telegram bot and send `/start`.
 2. Send `/pair`. The bot returns an opaque, single-use code valid for ten
    minutes. Creating another code invalidates the previous unused code.

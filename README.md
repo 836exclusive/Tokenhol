@@ -26,6 +26,10 @@ One Telegram bot and one relay container can handle hooks and
 Each user can run `tokenhol-limits` on a paired computer. The relay needs
 no OpenAI credentials, single-user monitor, or separate receiver.
 
+On Linux, use the [one-command hook setup](docs/multiuser.md#linux-quick-start)
+to receive Telegram notices when Codex finishes a turn or requests approval.
+Only the relay needs Docker.
+
 ## Requirements
 
 - Docker with Docker Compose v2.
