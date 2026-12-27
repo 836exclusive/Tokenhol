@@ -35,6 +35,12 @@ EVENT_MESSAGES = {
     "codex.turn.completed": "Codex закончил ответ!",
     "codex.permission.requested": "Codex запрашивает разрешение!",
 }
+ANIMATION_ENV = {
+    "codex.limits.reset_5h": "TELEGRAM_ANIMATION_FILE_ID",
+    "codex.limits.reset_weekly": "TELEGRAM_ANIMATION_FILE_ID",
+    "codex.turn.completed": "TELEGRAM_TASK_ANIMATION_FILE_ID",
+    "codex.permission.requested": "TELEGRAM_PERMISSION_ANIMATION_FILE_ID",
+}
 MAX_BODY = 1024
 STATE = web.AppKey("service", object)
 HELP = (
@@ -67,12 +73,9 @@ class Service:
 
     async def deliver(self, chat_id, event_type):
         await send_telegram(self.client, self.token, chat_id, EVENT_MESSAGES[event_type])
-        if event_type in LIMIT_MESSAGES:
+        env_name = ANIMATION_ENV.get(event_type)
+        if env_name is None:
             return
-        env_name = {
-            "codex.turn.completed": "TELEGRAM_TASK_ANIMATION_FILE_ID",
-            "codex.permission.requested": "TELEGRAM_PERMISSION_ANIMATION_FILE_ID",
-        }[event_type]
         try:
             await send_animation(self.client, self.token, chat_id, env_name=env_name)
         except (RuntimeError, httpx.HTTPError, TimeoutError):

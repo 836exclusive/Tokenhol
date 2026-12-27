@@ -6,7 +6,7 @@ import httpx
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from tokenhol_service import STATE, Service, create_app
+from tokenhol_service import EVENT_MESSAGES, STATE, Service, create_app
 from tokenhol_store import Store
 
 
@@ -237,8 +237,47 @@ def test_poll_persists_offset_before_uncertain_command(tmp_path):
     asyncio.run(run())
 
 
-def test_animation_failure_does_not_repeat_delivered_text(tmp_path, monkeypatch):
-    monkeypatch.setenv("TELEGRAM_TASK_ANIMATION_FILE_ID", "test-animation")
+def test_animation_routing_preserves_text_and_recipient(tmp_path, monkeypatch):
+    reset, task, permission = (str(uuid4()) for _ in range(3))
+    monkeypatch.setenv("TELEGRAM_ANIMATION_FILE_ID", reset)
+    monkeypatch.setenv("TELEGRAM_TASK_ANIMATION_FILE_ID", task)
+    monkeypatch.setenv("TELEGRAM_PERMISSION_ANIMATION_FILE_ID", permission)
+    expected = {
+        "codex.limits.reset_5h": reset,
+        "codex.limits.reset_weekly": reset,
+        "codex.turn.completed": task,
+        "codex.permission.requested": permission,
+    }
+    calls = []
+
+    def telegram(request):
+        calls.append((request.url.path.rsplit("/", 1)[-1], json.loads(request.content)))
+        return httpx.Response(200, json={"ok": True})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(telegram)) as client:
+            service = Service(Store(tmp_path / "state.db"), "test", client)
+            for chat_id, (event_type, text) in enumerate(EVENT_MESSAGES.items(), start=11):
+                calls.clear()
+                await service.deliver(chat_id, event_type)
+                messages = [("sendMessage", {"chat_id": chat_id, "text": text})]
+                if event_type in expected:
+                    messages.append(("sendAnimation", {
+                        "chat_id": chat_id, "animation": expected[event_type],
+                    }))
+                assert calls == messages
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("event_type", "env"), [
+    ("codex.turn.completed", "TELEGRAM_TASK_ANIMATION_FILE_ID"),
+    ("codex.permission.requested", "TELEGRAM_PERMISSION_ANIMATION_FILE_ID"),
+    ("codex.limits.reset_5h", "TELEGRAM_ANIMATION_FILE_ID"),
+    ("codex.limits.reset_weekly", "TELEGRAM_ANIMATION_FILE_ID"),
+])
+def test_animation_failure_does_not_repeat_delivered_text(tmp_path, monkeypatch, event_type, env):
+    monkeypatch.setenv(env, str(uuid4()))
     calls = []
 
     def telegram(request):
@@ -250,7 +289,7 @@ def test_animation_failure_does_not_repeat_delivered_text(tmp_path, monkeypatch)
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(telegram)) as client:
             service = Service(Store(tmp_path / "state.db"), "test", client)
-            await service.deliver(11, "codex.turn.completed")
+            await service.deliver(11, event_type)
         assert calls == ["sendMessage", "sendAnimation"]
 
     asyncio.run(run())

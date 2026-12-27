@@ -38,6 +38,27 @@ Set `TELEGRAM_BOT_TOKEN` in `.env.multiuser`. No `TELEGRAM_CHAT_ID`,
 `TASK_NOTIFY_KEY`, Codex login, or Yandex credential is needed. Keep this file
 private and outside version control.
 
+### Optional Telegram GIFs
+
+Set these variables in the relay's `.env.multiuser`. Leave a value empty
+for text only. Each notification sends the original text first, followed
+by the configured animation in the same private chat.
+
+| Event | Telegram animation file ID |
+|---|---|
+| Five-hour and weekly resets | `TELEGRAM_ANIMATION_FILE_ID` |
+| Turn completion | `TELEGRAM_TASK_ANIMATION_FILE_ID` |
+| Approval request | `TELEGRAM_PERMISSION_ANIMATION_FILE_ID` |
+
+Telegram binds each `file_id` to one bot. To reuse the original GIF with
+a different bot, send it to that bot as an animation and use the incoming
+message's `animation.file_id` for that bot. Keep IDs on the relay.
+Recreate the container with the Compose command above after changes.
+Login and monitor status messages remain text only. A failed GIF never
+triggers a second text delivery.
+
+### Relay configuration
+
 The container uses a persistent `multiuser_data` volume and runs as a non-root
 user with a read-only root filesystem. It exposes only `127.0.0.1:18766` on
 the Docker host. It does not mount the reset monitor's Codex credential volume.

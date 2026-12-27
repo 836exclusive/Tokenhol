@@ -40,7 +40,8 @@ def test_v1_migration_keeps_pairing_and_requires_explicit_opt_in(tmp_path):
     assert not store.select_limit_source(11, "pc")
 
 
-def test_private_selection_switch_and_disable_preserve_other_users_and_hooks(tmp_path):
+def test_private_selection_switch_and_disable_preserve_other_users_and_hooks(tmp_path, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_ANIMATION_FILE_ID", raising=False)
     store = Store(tmp_path / "relay.db")
     a, b, other = paired(store, 11), paired(store, 11), paired(store, 22)
     sent = []
